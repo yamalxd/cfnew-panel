@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createSubscriptionEngine } from './engine.mjs';
+import { loadPreferredCatalog, rankedPreferredResponse } from './preferred-sources.mjs';
 import { isPublicAddress, fetchPreferredList, probePreferred } from './preferred.mjs';
 import { PANEL_VERSION, coreRelease } from './release.mjs';
 
@@ -13,6 +14,8 @@ const privateTesting = process.env.CFNEW_ALLOW_PRIVATE === 'yes';
 const theme = '<style>' + await readFile(new URL('./theme.css', import.meta.url), 'utf8') + '</style>';
 const landing = (await readFile(new URL('./index.html', import.meta.url), 'utf8')).replace('__CFNEW_PANEL_VERSION__', PANEL_VERSION).replace('</head>', theme + '</head>');
 const bridge = await readFile(new URL('./bridge.js', import.meta.url), 'utf8');
+// Geist 字体随面板下发，不走外部 CDN；许可见 geist.LICENSE
+const fonts = { '/fonts/geist.woff2': await readFile(new URL('./geist.woff2', import.meta.url)), '/fonts/geist-mono.woff2': await readFile(new URL('./geist-mono.woff2', import.meta.url)) };
 const rulesLicense = await readFile(new URL('./singbox-rules.NOTICE.md', import.meta.url), 'utf8') + '\n' + await readFile(new URL('./singbox-rules.LICENSE', import.meta.url), 'utf8');
 const safeJson = value => JSON.stringify(value).replaceAll('<', '\\u003c');
 const preferredAuth = new Map();
@@ -174,7 +177,11 @@ export async function handlePanel(request) {
     }
   }
   if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('只支持 GET', { status: 405 });
+  if (fonts[url.pathname]) return new Response(fonts[url.pathname], { headers: { 'Content-Type': 'font/woff2', 'Cache-Control': 'public, max-age=31536000, immutable', 'Access-Control-Allow-Origin': '*' } });
   if (url.pathname === '/health') return Response.json({ ok: true });
+  if (url.pathname.startsWith('/preferred/')) {
+    return await rankedPreferredResponse(url.pathname, request.method) || new Response('Not Found', { status: 404 });
+  }
   if (url.pathname === '/rules-license') return new Response(rulesLicense, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=86400' } });
   if (url.pathname === '/') {
     if (boundWorker) return new Response('hello', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
@@ -191,7 +198,7 @@ export async function handlePanel(request) {
     const access = normalizeAccess(legacy ? url.searchParams.get('uuid') : pathname.slice(1, subscription ? -4 : undefined));
     const config = await loadWorkerConfig(workerBase, access);
     const uuid = config.uuid;
-    const engine = createSubscriptionEngine(config, uuid);
+    const engine = createSubscriptionEngine(config, uuid, { catalog: loadPreferredCatalog });
     // 节点生成用 Worker 主机，不能误用面板主机作为 SNI/Host。
     const workerUrl = new URL(workerBase + '/' + uuid + '/sub');
     workerUrl.searchParams.set('target', url.searchParams.get('target') || targetForAgent(request.headers.get('User-Agent')));
